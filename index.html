@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Jump It: Buds Pro Edition</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <style>
+    body { 
+      margin: 0; padding: 0; overflow: hidden; 
+      background: #111; color: #fff; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; 
+      touch-action: none; width: 100vw; height: 100vh;
+    }
+    #gameArea { 
+      position: relative; width: 100vw; height: 100vh; 
+      background: linear-gradient(to bottom, #0f172a, #1e293b); 
+      overflow: hidden; 
+    }
+    #player { 
+      position: absolute; width: 35px; height: 35px; 
+      background: #22c55e; border-radius: 6px; left: 15%; 
+      box-shadow: 0 0 20px rgba(34, 197, 94, 0.6);
+      z-index: 2;
+    }
+    .obstacle { 
+      position: absolute; width: 60px; 
+      background: #ef4444; border-radius: 8px;
+      box-shadow: 0 0 15px rgba(239, 68, 68, 0.4);
+    }
+    #ui {
+      position: absolute; top: 30px; width: 100%;
+      text-align: center; z-index: 5; pointer-events: none;
+    }
+    #scoreDisplay { font-size: 3rem; font-weight: 800; text-shadow: 0 4px 10px rgba(0,0,0,0.5); }
+    #bestDisplay { font-size: 1.2rem; opacity: 0.8; margin-top: 5px; }
+
+    #startOverlay {
+      position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+      background: rgba(15, 23, 42, 0.95); display: flex; flex-direction: column;
+      justify-content: center; align-items: center; z-index: 100;
+      text-align: center; padding: 20px; box-sizing: border-box;
+    }
+    button { 
+      padding: 22px 45px; font-size: 20px; font-weight: bold;
+      cursor: pointer; background: #22c55e; border: none; border-radius: 12px;
+      color: #064e3b; box-shadow: 0 10px 25px rgba(34, 197, 94, 0.4);
+      transition: transform 0.1s;
+    }
+    button:active { transform: scale(0.95); }
+    .hint { margin-top: 25px; line-height: 1.6; color: #94a3b8; font-size: 1rem; }
+    .highlight { color: #22c55e; font-weight: bold; }
+  </style>
+</head>
+<body>
+
+  <div id="startOverlay">
+    <h1 style="margin-bottom: 10px;">JUMP IT</h1>
+    <button id="mainBtn" onclick="initBudsControl()">SYNC BUDS & START</button>
+    <p class="hint">
+      1. Ensure Buds are connected.<br>
+      2. Close other music/video apps.<br>
+      3. <span class="highlight">Single Tap</span> earbud to Jump/Restart.
+    </p>
+  </div>
+
+  <div id="ui">
+    <div id="scoreDisplay">0</div>
+    <div id="bestDisplay">Best: 0</div>
+  </div>
+
+  <div id="gameArea">
+    <div id="player"></div>
+  </div>
+
+  <audio id="silentAudio" loop>
+    <source src="https://actions.google.com/sounds/v1/alarms/beep_short.ogg" type="audio/ogg">
+  </audio>
+
+  <script>
+    const player = document.getElementById("player");
+    const gameArea = document.getElementById("gameArea");
+    const scoreDisplay = document.getElementById("scoreDisplay");
+    const bestDisplay = document.getElementById("bestDisplay");
+    const audio = document.getElementById("silentAudio");
+    const overlay = document.getElementById("startOverlay");
+
+    let bestScore = parseInt(localStorage.getItem("JumpItBest")) || 0;
+    bestDisplay.innerText = "Best: " + bestScore;
+
+    let playerY, velocityY, score, gameRunning = false;
+    let obstacles = [];
+    
+    // Physics - Tuned for Bluetooth Latency
+    const gravity = 0.35;      
+    const jumpStrength = -7.5;   
+    const speed = 4.5;           
+
+    function initBudsControl() {
+      overlay.style.display = "none";
+      
+      // Start silent audio to capture the Media Session
+      audio.volume = 0.01;
+      audio.play().catch(err => console.log("Audio requires tap"));
+
+      if ('mediaSession' in navigator) {
+        // Create a "Fake" song so Android locks onto this tab
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: 'Jump It Game',
+          artist: 'Galaxy Buds Controller',
+          album: 'SullGaming'
+        });
+
+        navigator.mediaSession.playbackState = "playing";
+
+        const handleAction = () => {
+          if (!gameRunning) {
+            restartGame();
+          } else {
+            velocityY = jumpStrength;
+          }
+          // Force state back to playing so system doesn't swap apps
+          navigator.mediaSession.playbackState = "playing"; 
+        };
+
+        // Intercept all common Bud gestures
+        navigator.mediaSession.setActionHandler('play', handleAction);
+        navigator.mediaSession.setActionHandler('pause', handleAction);
+        navigator.mediaSession.setActionHandler('nexttrack', handleAction);
+        navigator.mediaSession.setActionHandler('previoustrack', handleAction);
+      }
+      restartGame();
+    }
+
+    // Touch & Spacebar fallback
+    window.onkeydown = (e) => { if(e.code === "Space") velocityY = jumpStrength; };
+    window.ontouchstart = (e) => { 
+      if(!gameRunning && overlay.style.display === "none") restartGame();
+      else if(gameRunning) velocityY = jumpStrength; 
+    };
+
+    function spawnObstacle() {
+      if (!gameRunning) return;
+      const gap = 200; // Size of the hole to fly through
+      const minHeight = 60;
+      const maxHeight = window.innerHeight - gap - minHeight;
+      const randomPos = Math.floor(Math.random() * (maxHeight - minHeight)) + minHeight;
+
+      createPipe(randomPos, 0); // Top
+      createPipe(window.innerHeight - (randomPos + gap), window.innerHeight, true); // Bottom
+    }
+
+    function createPipe(height, yPos, isBottom = false) {
+      const obs = document.createElement("div");
+      obs.className = "obstacle";
+      obs.style.height = height + "px";
+      obs.style.left = window.innerWidth + "px";
+      if(isBottom) obs.style.bottom = "0px";
+      else obs.style.top = "0px";
+      
+      gameArea.appendChild(obs);
+      obstacles.push({ element: obs, passed: false });
+    }
+
+    let spawnTimer = 0;
+    function loop() {
+      if (!gameRunning) return;
+
+      velocityY += gravity;
+      playerY += velocityY;
+      player.style.top = playerY + "px";
+
+      // Collision with Floor/Ceiling
+      if (playerY < 0 || playerY > window.innerHeight - 35) {
+        endGame();
+        return;
+      }
+
+      // Obstacle Spawning
+      spawnTimer++;
+      if(spawnTimer > 90) { 
+        spawnObstacle(); 
+        spawnTimer = 0; 
+      }
+
+      // Move Obstacles
+      for (let i = obstacles.length - 1; i >= 0; i--) {
+        let o = obstacles[i];
+        let rect = o.element.getBoundingClientRect();
+        let pRect = player.getBoundingClientRect();
+        let currentLeft = parseFloat(o.element.style.left);
+        
+        o.element.style.left = (currentLeft - speed) + "px";
+
+        // Precise Collision Detection
+        if (pRect.left < rect.right && pRect.right > rect.left &&
+            pRect.top < rect.bottom && pRect.bottom > rect.top) {
+          endGame();
+          return;
+        }
+
+        // Score logic
+        if (currentLeft < pRect.left && !o.passed) {
+          o.passed = true;
+          score += 0.5; // Increment 0.5 because there are two pipes per barrier
+          scoreDisplay.innerText = Math.floor(score);
+        }
+
+        // Garbage collection
+        if (currentLeft < -70) {
+          gameArea.removeChild(o.element);
+          obstacles.splice(i, 1);
+        }
+      }
+      requestAnimationFrame(loop);
+    }
+
+    function endGame() {
+      gameRunning = false;
+      let finalScore = Math.floor(score);
+      if (finalScore > bestScore) {
+        bestScore = finalScore;
+        localStorage.setItem("JumpItBest", bestScore);
+        bestDisplay.innerText = "Best: " + bestScore;
+      }
+      overlay.style.display = "flex";
+      document.getElementById("mainBtn").innerText = "RESTART (TAP EARBUD)";
+    }
+
+    function restartGame() {
+      // Clear existing obstacles
+      obstacles.forEach(o => gameArea.removeChild(o.element));
+      obstacles = [];
+      
+      // Reset variables
+      playerY = window.innerHeight / 2.5;
+      velocityY = 0;
+      score = 0;
+      spawnTimer = 0;
+      scoreDisplay.innerText = "0";
+      overlay.style.display = "none";
+      
+      gameRunning = true;
+      loop();
+    }
+  </script>
+</body>
+</html>
